@@ -1,0 +1,106 @@
+====================================================================
+PROBLEM: npx shadcn@latest init fails with MODULE_NOT_FOUND for npm
+====================================================================
+
+1. THE ERROR:
+Command failed with exit code 1: npm install --no-audit --no-fund -- cn "shadcn@latest" class-variance-authority tw-animate-css "@base-ui/react" lucide-react
+Error: Cannot find module 'D:\ph14\wanderlust\node_modules\npm\bin\npm-prefix.js'
+Error: Cannot find module 'D:\ph14\wanderlust\node_modules\npm\bin\npm-cli.js'
+
+2. WHAT ACTUALLY HAPPENED (SIMPLE EXPLANATION):
+- Your real npm is installed globally on your C: drive (C:\Program Files\nodejs\).
+- When running "npx shadcn@latest init", shadcn runs "npm install" in the background to install dependencies.
+- Due to a Windows + Node.js path bug in child processes across drives (D:\), that background command looked for npm inside your local project's "node_modules\npm\bin\" folder instead of "C:\Program Files\nodejs\".
+- Because npm isn't installed inside your project folder, Node crashed with MODULE_NOT_FOUND.
+
+3. THE SOLUTION (LAST WORKED TERMINAL COMMAND):
+Run this single command inside your project root folder (in Windows CMD):
+
+mkdir node_modules\npm\bin 2>nul & echo require("C:/Program Files/nodejs/node_modules/npm/bin/npm-cli.js"); > node_modules\npm\bin\npm-cli.js & echo require("C:/Program Files/nodejs/node_modules/npm/bin/npm-prefix.js"); > node_modules\npm\bin\npm-prefix.js & npx shadcn@latest init
+
+4. NOTE FOR FUTURE:
+- If you run "npm install <any-package>" later, npm might clean up and delete the temporary "node_modules\npm" folder.
+- If the same error ever comes back, just re-run the bridge command before your shadcn command.
+
+====================================================================
+PROBLEM: Next.js 16 "Blocking Route" / Uncached Data Prerendering Error
+====================================================================
+
+1. THE ERROR:
+Blocking Route (Server)
+Next.js encountered uncached data during prerendering.
+This prevents the route from being prerendered, blocking navigation and leading to a slower user experience.
+(Red "1 Issue" badge shown at the bottom-left of the browser)
+
+2. WHAT ACTUALLY HAPPENED (SIMPLE EXPLANATION):
+- In Next.js 16, "cacheComponents: true" is enabled in next.config, which expects pages to load instantly without waiting for live API data.
+- Calling "await fetch('http://localhost:5000/users')" directly inside the main UsersPage component blocked the entire page from rendering until the backend responded.
+- Turning off "cacheComponents" crashed the rest of the app because other parts of the project rely on Next.js 16's caching features.
+
+3. THE SOLUTION (LAST WORKED CODE):
+Move the "await fetch(...)" logic into a separate child component and wrap it inside React's <Suspense> in app/users/page.jsx:
+
+import { Suspense } from "react";
+
+async function UsersCount() {
+  const res = await fetch("http://localhost:5000/users");
+  const users = await res.json();
+
+  return <p>Users: {users.length}</p>;
+}
+
+const UsersPage = () => {
+  return (
+    <div>
+      <Suspense fallback={<p>Loading users...</p>}>
+        <UsersCount />
+      </Suspense>
+    </div>
+  );
+};
+
+export default UsersPage;
+
+4. NOTE FOR FUTURE:
+- Whenever fetching live/dynamic data from an API (like localhost:5000) in Next.js 16 with cacheComponents enabled, always put the fetch inside a separate async component and wrap it with <Suspense fallback={...}> instead of fetching directly at the top level of page.jsx.
+====================================================================
+
+========================================================================
+PROBLEM: Adding a user hangs on "Saving...", FormData is empty, or Next.js cache blocks adding another user without manual refresh
+========================================================================
+
+1. THE ERRORS / SYMPTOMS:
+- FormData logged an empty object `{}` when submitting the form.
+- Button got stuck on "Saving..." (disabled) and didn't redirect.
+- Returning to `/users/new-user` after adding a user required a manual browser refresh before adding another user.
+- Build Error in Next.js 16: `Route segment config "dynamic" is not compatible with nextConfig.cacheComponents. Please remove it.`
+
+2. WHAT ACTUALLY HAPPENED (SIMPLE EXPLANATION):
+- `new FormData(e.currentTarget)` only collects inputs that have a `name` attribute (`name="name"`, `name="email"`). Without `name`, it returns `{}`.
+- On the Express backend (`POST /users`), the route initially logged `req.body` without inserting into MongoDB or calling `res.send(...)`, leaving `fetch()` waiting forever.
+- In React, `setSubmitting(false)` was only in `catch`, and Next.js's client-side Router Cache reused the `/users/new-user` state when navigating back.
+- Next.js 16 with `cacheComponents` enabled does not allow `export const dynamic = "force-dynamic"` in `app/users/page.jsx`.
+
+3. THE SOLUTION:
+Step 1 (Add `name` attributes and reset `submitting` properly in `app/users/new-user/page.jsx`):
+- Add `name="name"` and `name="email"` to the `<Input>` components.
+- Reset `setName("")`, `setEmail("")`, and `setSubmitting(false)` after a successful `POST` and in `finally` before `router.push("/users")` and `router.refresh()`.
+
+Step 2 (Send a proper response from Express in `simple-crud-server/index.js`):
+app.post('/users', async (req, res) => {
+  try {
+    const newUser = req.body;
+    const result = await users.insertOne(newUser);
+    res.status(201).send({ _id: result.insertedId, ...newUser });
+  } catch (err) {
+    res.status(500).send({ message: 'Failed to create user' });
+  }
+});
+
+Step 3 (Keep `/users` fresh without `force-dynamic` in `app/users/page.jsx`):
+- Remove `export const dynamic = "force-dynamic";`.
+- Keep `cache: "no-store"` inside `fetch("http://localhost:5000/users", { cache: "no-store" })` wrapped in `<Suspense>`.
+
+4. NOTE FOR FUTURE:
+- Always make sure every backend Express route ends with `res.send(...)` or `res.json(...)`, and always reset loading states (`setSubmitting(false)`) in a `finally` block.
+========================================================================
